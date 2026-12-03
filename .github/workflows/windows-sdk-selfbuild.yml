@@ -485,6 +485,8 @@ jobs:
           $b = Join-Path $env:SB_BUILD "clr"
           $sdk = Convert-Fwd $env:SB_SDK
           $gpu = $env:GPU_ARCHS
+          # rocr forces /MT so it can link the binary wkmi.lib. hipamd must use
+          # that same runtime, or amdhip64_7.dll mixes /MD and /MT.
           Invoke-Checked cmake -G Ninja -S $src -B $b `
             "-DCMAKE_BUILD_TYPE=Release" `
             "-DCMAKE_INSTALL_PREFIX=$sdk" `
@@ -510,7 +512,9 @@ jobs:
             "-DAMDGPU_TARGETS=$gpu" `
             "-DGPU_TARGETS=$gpu" `
             "-DZLIB_USE_STATIC_LIBS=ON" `
-            "-DBUILD_TESTING=OFF"
+            "-DBUILD_TESTING=OFF" `
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+            "-D__HIP_USE_MSVC_STATIC_RUNTIME=ON"
           Invoke-Checked cmake --build $b
           Invoke-Checked cmake --install $b
           $libdir = Join-Path $env:SB_SDK "lib"
