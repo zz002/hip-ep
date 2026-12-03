@@ -290,23 +290,20 @@ jobs:
         run: |
           $sys = Join-Path $env:SB_SRC "rocm-systems"
           Set-Location $sys
-          $dvc = Get-Command dvc -ErrorAction SilentlyContinue
-          if ($dvc) {
-            $dvcExe = $dvc.Source
-          } else {
-            Write-Host "dvc not on PATH, installing dvc-http into a local venv"
-            $venv = Join-Path $env:SB_ROOT "venv-dvc"
-            if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) {
-              python -m venv $venv
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $py = Join-Path $venv "Scripts\python.exe"
-            & $py -m pip install --upgrade pip
+          # Remote is anonymous s3://therock-dvc. venv-dvc survives across runs,
+          # so install dvc-s3 into it every time; a dvc without that module
+          # cannot pull.
+          $venv = Join-Path $env:SB_ROOT "venv-dvc"
+          $py = Join-Path $venv "Scripts\python.exe"
+          if (-not (Test-Path $py)) {
+            python -m venv $venv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $py -m pip install "dvc==3.67.1" "dvc-http"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $dvcExe = Join-Path $venv "Scripts\dvc.exe"
           }
+          & $py -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m pip install "dvc==3.67.1" "dvc-http" "dvc-s3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dvcExe = Join-Path $venv "Scripts\dvc.exe"
           Write-Host "using $dvcExe"
           $dirs = @(
             "shared\amdgpu-windows-interop\pal\lib\Release\x64",
@@ -321,7 +318,7 @@ jobs:
             Write-Error "no .dvc pointers under PAL/wkmi"
             exit 1
           }
-          Write-Host "pulling $($targets.Count) dvc pointers from genesis"
+          Write-Host "pulling $($targets.Count) dvc pointers"
           $ErrorActionPreference = "Continue"
           & $dvcExe pull --force --jobs 8 @targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
