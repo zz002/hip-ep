@@ -146,6 +146,15 @@ jobs:
               git -C $Dir remote add origin $Url
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
+            # The clone directory survives across runs. A pin that moves to
+            # another repo must retarget origin, or fetch asks the old remote
+            # for a commit it does not have.
+            $origin = git -C $Dir remote get-url origin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($origin -ne $Url) {
+              git -C $Dir remote set-url origin $Url
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
             $head = git -C $Dir rev-parse --verify --quiet HEAD
             if ($LASTEXITCODE -eq 0 -and $head -eq $Pin) {
               Write-Host "already at $Pin : $Dir"
