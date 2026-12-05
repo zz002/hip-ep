@@ -21,10 +21,10 @@ env:
   LLVM_PIN: a2529029ed26084a759360d1cd5ecd9532368007
   ROCM_CMAKE_REPO: https://github.com/ROCm/rocm-cmake.git
   ROCM_CMAKE_PIN: 10155d7272ea1bf79f6b5a9dbc339657af1aa372
-  ROCM_SYSTEMS_REPO: https://github.com/AMD-ROCm-Internal/rocm-systems.git
-  ROCM_SYSTEMS_PIN: 4eff437a46d09be86b0581105472dc079b2c30f4
-  ROCM_LIBRARIES_REPO: https://github.com/AMD-ROCm-Internal/rocm-libraries.git
-  ROCM_LIBRARIES_PIN: d0b176ed282e123b4a57f9b7709836ad8c9609df
+  ROCM_SYSTEMS_REPO: https://github.com/ROCm/rocm-systems.git
+  ROCM_SYSTEMS_PIN: e0b744bbb60e405cd02b5d5f4e7f96e8bb3635b8
+  ROCM_LIBRARIES_REPO: https://github.com/ROCm/rocm-libraries.git
+  ROCM_LIBRARIES_PIN: 4ecc8938194244b01f9904d96422fe6b02f014b5
   ZLIB_URL: https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zlib-1.3.2.tar.gz
   ZLIB_SHA256: bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
   ZSTD_URL: https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zstd-1.5.7.tar.gz
@@ -144,6 +144,15 @@ jobs:
               git -C $Dir init
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               git -C $Dir remote add origin $Url
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            # The clone directory survives across runs. A pin that moves to
+            # another repo must retarget origin, or fetch asks the old remote
+            # for a commit it does not have.
+            $origin = git -C $Dir remote get-url origin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($origin -ne $Url) {
+              git -C $Dir remote set-url origin $Url
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
             $head = git -C $Dir rev-parse --verify --quiet HEAD
@@ -281,23 +290,20 @@ jobs:
         run: |
           $sys = Join-Path $env:SB_SRC "rocm-systems"
           Set-Location $sys
-          $dvc = Get-Command dvc -ErrorAction SilentlyContinue
-          if ($dvc) {
-            $dvcExe = $dvc.Source
-          } else {
-            Write-Host "dvc not on PATH, installing dvc-http into a local venv"
-            $venv = Join-Path $env:SB_ROOT "venv-dvc"
-            if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) {
-              python -m venv $venv
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $py = Join-Path $venv "Scripts\python.exe"
-            & $py -m pip install --upgrade pip
+          # Remote is anonymous s3://therock-dvc. venv-dvc survives across runs,
+          # so install dvc-s3 into it every time; a dvc without that module
+          # cannot pull.
+          $venv = Join-Path $env:SB_ROOT "venv-dvc"
+          $py = Join-Path $venv "Scripts\python.exe"
+          if (-not (Test-Path $py)) {
+            python -m venv $venv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $py -m pip install "dvc==3.67.1" "dvc-http"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $dvcExe = Join-Path $venv "Scripts\dvc.exe"
           }
+          & $py -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m pip install "dvc==3.67.1" "dvc-http" "dvc-s3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dvcExe = Join-Path $venv "Scripts\dvc.exe"
           Write-Host "using $dvcExe"
           $dirs = @(
             "shared\amdgpu-windows-interop\pal\lib\Release\x64",
@@ -312,7 +318,7 @@ jobs:
             Write-Error "no .dvc pointers under PAL/wkmi"
             exit 1
           }
-          Write-Host "pulling $($targets.Count) dvc pointers from genesis"
+          Write-Host "pulling $($targets.Count) dvc pointers"
           $ErrorActionPreference = "Continue"
           & $dvcExe pull --force --jobs 8 @targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -479,6 +485,8 @@ jobs:
           $b = Join-Path $env:SB_BUILD "clr"
           $sdk = Convert-Fwd $env:SB_SDK
           $gpu = $env:GPU_ARCHS
+          # rocr forces /MT so it can link the binary wkmi.lib. hipamd must use
+          # that same runtime, or amdhip64_7.dll mixes /MD and /MT.
           Invoke-Checked cmake -G Ninja -S $src -B $b `
             "-DCMAKE_BUILD_TYPE=Release" `
             "-DCMAKE_INSTALL_PREFIX=$sdk" `
@@ -504,7 +512,9 @@ jobs:
             "-DAMDGPU_TARGETS=$gpu" `
             "-DGPU_TARGETS=$gpu" `
             "-DZLIB_USE_STATIC_LIBS=ON" `
-            "-DBUILD_TESTING=OFF"
+            "-DBUILD_TESTING=OFF" `
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+            "-D__HIP_USE_MSVC_STATIC_RUNTIME=ON"
           Invoke-Checked cmake --build $b
           Invoke-Checked cmake --install $b
           $libdir = Join-Path $env:SB_SDK "lib"
@@ -564,7 +574,8 @@ jobs:
           $copied = 0
           # gfx1103 and gfx115x ship their full logic sets (both Equality and
           # GridBased); only gfx1170 and gfx1171 are trimmed to the stems the
-          # workloads dispatch.
+          # workloads dispatch. A stem may sit under GridBased or Origami, so
+          # the copy keeps that subdirectory.
           New-Item -ItemType Directory -Force -Path $keepAsm | Out-Null
           foreach ($arch in @("gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153")) {
             $to = Join-Path $keepAsm $arch
@@ -572,13 +583,20 @@ jobs:
             $copied += @(Get-ChildItem $to -Recurse -Filter *.yaml).Count
           }
           foreach ($arch in @("gfx1170", "gfx1171")) {
-            $from = Join-Path (Join-Path $logicSrc $arch) "GridBased"
-            $to = Join-Path (Join-Path $keepAsm $arch) "GridBased"
-            New-Item -ItemType Directory -Force -Path $to | Out-Null
+            $archRoot = Join-Path $logicSrc $arch
             foreach ($s in $stems117) {
-              $p = Join-Path $from ($arch + "_" + $s + ".yaml")
-              if (-not (Test-Path $p)) { Write-Error "keep-set stem missing: $p"; exit 1 }
-              Copy-Item $p $to; $copied++
+              $name = $arch + "_" + $s + ".yaml"
+              $hits = @(Get-ChildItem $archRoot -Recurse -Filter $name -File -ErrorAction SilentlyContinue)
+              if ($hits.Count -ne 1) {
+                Write-Error "keep-set stem ${name}: found $($hits.Count)"
+                exit 1
+              }
+              $rel = $hits[0].Directory.FullName.Substring($archRoot.Length).TrimStart('\')
+              $to = Join-Path (Join-Path $keepAsm $arch) $rel
+              New-Item -ItemType Directory -Force -Path $to | Out-Null
+              Copy-Item $hits[0].FullName $to
+              Write-Host "keep-set $arch $rel\$name"
+              $copied++
             }
           }
           Write-Host "copied $copied keep-set yaml files"
