@@ -146,6 +146,9 @@ jobs:
               git -C $Dir remote add origin $Url
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
+            # SB_SRC is shared by branches that pin different remotes.
+            git -C $Dir remote set-url origin $Url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $head = git -C $Dir rev-parse --verify --quiet HEAD
             if ($LASTEXITCODE -eq 0 -and $head -eq $Pin) {
               Write-Host "already at $Pin : $Dir"
